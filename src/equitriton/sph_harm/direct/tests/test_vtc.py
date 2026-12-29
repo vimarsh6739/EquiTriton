@@ -11,7 +11,7 @@ from equitriton.sph_harm.direct import (
 from equitriton.sph_harm.direct.utils import _get_autograd_func
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-DIRECT_ORDERS = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+DIRECT_ORDERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 
 def _oracle(coords, orders, seed):
