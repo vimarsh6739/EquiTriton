@@ -119,3 +119,31 @@ def test_mixed_high_orders():
     assert torch.equal(seed, saved_seed)
     (zero,) = torch.autograd.grad(out, coords, torch.zeros_like(seed))
     assert torch.count_nonzero(zero) == 0
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_fused_second_order(dtype):
+    from equitriton.sph_harm.direct.special import (
+        FusedSecondOrderSphericalHarmonic,
+        joint_second_order_bwd,
+    )
+    from equitriton.utils import calculate_lastdim_num_blocks
+
+    rng = torch.Generator().manual_seed(101)
+    coords = torch.randn(5, 53, 3, generator=rng, dtype=dtype).cuda().requires_grad_()
+    saved = coords.detach().clone()
+    out = FusedSecondOrderSphericalHarmonic.apply(coords, None, 32)
+    seed = torch.randn(out.shape, generator=rng, dtype=dtype).cuda()
+    incoming = seed.clone()
+    expected, dx = _oracle(coords, [0, 1, 2], seed)
+    _check(out, expected)
+    _check(torch.autograd.grad(out, coords, seed, retain_graph=True)[0], dx)
+    (zero,) = torch.autograd.grad(out, coords, torch.zeros_like(seed))
+    assert torch.count_nonzero(zero) == 0
+    # Unlike a single-order kernel, this raw backward promises overwrite.
+    buffer = torch.full_like(coords, float("nan"))
+    grid = (calculate_lastdim_num_blocks(coords, 32),)
+    joint_second_order_bwd[grid](coords, buffer, seed, 32, coords.numel(), seed.numel())
+    _check(buffer, dx)
+    assert torch.equal(coords, saved) and torch.equal(seed, incoming)
+    _check(out, expected)

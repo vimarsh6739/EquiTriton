@@ -1,4 +1,4 @@
-"""Reverse launches for the packed, single-order spherical harmonics."""
+"""Reverse launches for the packed spherical harmonics."""
 
 from functools import partial
 
@@ -11,7 +11,8 @@ from equitriton.utils import calculate_lastdim_num_blocks
 class DirectVJP:
     """Keep the raw backward launch interface used by the multi-order binding."""
 
-    def __init__(self, primal):
+    def __init__(self, primal, *, overwrite=False):
+        self.overwrite = overwrite
         self.fresh = vtc.autodiff(
             primal, fast_math=True, zeroed_grad_args=("coord_ptr",)
         )
@@ -32,6 +33,10 @@ class DirectVJP:
     ):
         # Only the first order in a list has a freshly zeroed destination.
         # Other orders must add to it. All orders share the same input seed.
+        # The fused 0+1+2 kernel overwrites even a prefilled raw destination.
+        if self.overwrite and not zeroed:
+            coord_grad_ptr.zero_()
+            zeroed = True
         reverse = self.fresh if zeroed else self.accumulate
         return reverse[grid](
             vtc.Duplicated(coord_ptr, coord_grad_ptr),
