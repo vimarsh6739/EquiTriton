@@ -1,7 +1,8 @@
-import triton
 import torch
+import triton
 from triton import language as tl
 
+from equitriton.sph_harm.direct._reverse import DirectVJP
 from equitriton.utils import calculate_lastdim_num_blocks
 
 __all__ = ["FirstOrderSphericalHarmonic"]
@@ -16,6 +17,7 @@ class FirstOrderSphericalHarmonic(torch.autograd.Function):
         block_size: int = 64,
         col_offset: int = 0,
     ):
+        coords = coords.contiguous()
         output_tensor = torch.empty(
             (*coords.shape[:-1], 3), dtype=coords.dtype, device=coords.device
         )
@@ -24,28 +26,21 @@ class FirstOrderSphericalHarmonic(torch.autograd.Function):
         num_blocks = calculate_lastdim_num_blocks(coords, block_size)
         # apply the kernel
         first_order_fwd[num_blocks,](
-            coords, output_tensor, block_size, coord_numel, output_numel, col_offset
+            coords,
+            output_tensor,
+            block_size,
+            coord_numel,
+            output_numel,
+            col_offset,
+            output_tensor.stride(-2),
         )
         ctx.save_for_backward(coords)
+        ctx.block_size, ctx.col_offset = block_size, col_offset
         return output_tensor
 
     @staticmethod
-    def backward(
-        ctx, sph_grad_tensor: torch.Tensor, block_size: int = 64, col_offset: int = 0
-    ) -> torch.Tensor:
-        (coords,) = ctx.saved_tensors
-        coord_grad_output = torch.zeros_like(coords)
-        num_blocks = calculate_lastdim_num_blocks(coords, block_size)
-        # call backward kernel
-        first_order_bwd[num_blocks,](
-            coord_grad_output,
-            sph_grad_tensor,
-            block_size,
-            coords.numel(),
-            sph_grad_tensor.numel(),
-            col_offset,
-        )
-        return coord_grad_output
+    def backward(ctx, sph_grad_tensor: torch.Tensor):
+        return first_order_bwd.backward(ctx, sph_grad_tensor)
 
 
 def _torch_fwd(coords: torch.Tensor) -> torch.Tensor:
@@ -125,63 +120,4 @@ def first_order_fwd(
     )
 
 
-@triton.jit
-def first_order_bwd(
-    coord_ptr: tl.tensor,  # noqa: F403
-    coord_grad_ptr: tl.tensor,
-    sph_grad_ptr: tl.tensor,
-    block_size: tl.constexpr,
-    coord_numel: tl.constexpr,
-    output_numel: tl.constexpr,
-    col_offset: tl.constexpr,
-    output_stride: tl.constexpr,
-):
-    # work out the row offsets
-    block_id = tl.program_id(0)
-    # these are hardcoded because they are predetermined;
-    coord_stride = 3
-    coord_striding = tl.arange(0, block_size) * coord_stride
-    # as the name suggests, this is effectively every node/atom
-    coord_row_offset = coord_striding + (block_size * coord_stride * block_id)
-    output_striding = tl.arange(0, block_size) * output_stride
-    output_row_offset = (
-        output_striding + (block_size * output_stride * block_id) + col_offset
-    )
-    # load in gradients w.r.t. spherical harmonic projections
-    g_Y10 = tl.load(
-        sph_grad_ptr + output_row_offset, mask=output_row_offset < output_numel
-    )
-    g_Y11 = tl.load(
-        sph_grad_ptr + output_row_offset + 1, mask=output_row_offset + 1 < output_numel
-    )
-    g_Y12 = tl.load(
-        sph_grad_ptr + output_row_offset + 2, mask=output_row_offset + 2 < output_numel
-    )
-    # read in current gradients
-    g_x = tl.load(
-        coord_grad_ptr + coord_row_offset, mask=coord_row_offset < coord_numel
-    )
-    g_y = tl.load(
-        coord_grad_ptr + coord_row_offset + 1, mask=coord_row_offset + 1 < coord_numel
-    )
-    g_z = tl.load(
-        coord_grad_ptr + coord_row_offset + 2, mask=coord_row_offset + 2 < coord_numel
-    )
-    CONST_00 = tl.sqrt(3.0)
-    g_x += CONST_00 * g_Y10
-    g_y += CONST_00 * g_Y11
-    g_z += CONST_00 * g_Y12
-    # write out gradients
-    tl.store(
-        coord_grad_ptr + coord_row_offset, g_x, mask=coord_row_offset < coord_numel
-    )
-    tl.store(
-        coord_grad_ptr + coord_row_offset + 1,
-        g_y,
-        mask=coord_row_offset + 1 < coord_numel,
-    )
-    tl.store(
-        coord_grad_ptr + coord_row_offset + 2,
-        g_z,
-        mask=coord_row_offset + 2 < coord_numel,
-    )
+first_order_bwd = DirectVJP(first_order_fwd)

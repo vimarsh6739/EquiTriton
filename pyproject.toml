@@ -15,6 +15,7 @@ classifiers = [
 dependencies = [
   "psutil",
   "triton",
+  "vtc>=0.1.0.dev35",
   "torch",
   "e3nn",
   "tqdm",

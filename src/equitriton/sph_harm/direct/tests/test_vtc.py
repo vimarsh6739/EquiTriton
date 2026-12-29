@@ -1,0 +1,74 @@
+"""Check direct kernels against e3nn's recurrence and PyTorch autograd."""
+
+import pytest
+import torch
+from e3nn.o3 import spherical_harmonics
+
+from equitriton.sph_harm.direct import (
+    TritonSphericalHarmonic,
+    triton_spherical_harmonic,
+)
+from equitriton.sph_harm.direct.utils import _get_autograd_func
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+DIRECT_ORDERS = [1]
+
+
+def _oracle(coords, orders, seed):
+    x = coords.detach().cpu().double().requires_grad_()
+    y = spherical_harmonics(
+        sorted(orders), x, normalize=False, normalization="component"
+    )
+    # Order zero may be the only output and has no dependency on x.
+    (grad,) = torch.autograd.grad(y + 0 * x[..., :1], x, seed.cpu().double())
+    return y.detach(), grad
+
+
+def _check(actual, expected):
+    assert actual.shape == expected.shape
+    diff = actual.detach().cpu().double() - expected
+    # Triton materializes the polynomial constants at FP32 even for FP64 x.
+    assert diff.norm() <= 2e-6 * expected.norm()
+    assert diff.abs().max() <= 6e-6 * expected.abs().max()
+
+
+@pytest.mark.parametrize("order", DIRECT_ORDERS)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_direct_vjp(order, dtype):
+    rng = torch.Generator().manual_seed(6739 + order)
+    coords = torch.randn(3, 47, 3, generator=rng, dtype=dtype).cuda().requires_grad_()
+    original = coords.detach().clone()
+    seed = torch.randn(3, 47, 2 * order + 1, 2, generator=rng, dtype=dtype).cuda()[
+        ..., 1
+    ]
+    incoming = seed.clone()
+    expected, dx = _oracle(coords, [order], seed)
+    for out in (
+        _get_autograd_func(order).apply(coords),
+        triton_spherical_harmonic(order, coords),
+    ):
+        _check(out, expected)
+        (grad,) = torch.autograd.grad(out, coords, seed, retain_graph=True)
+        _check(grad, dx)
+        (zero,) = torch.autograd.grad(out, coords, torch.zeros_like(out))
+        assert torch.count_nonzero(zero) == 0
+        assert torch.equal(seed, incoming)
+        assert torch.equal(coords, original)
+        _check(out, expected)
+
+
+def test_multiple_orders_accumulate():
+    # Keep another call alive so class-level state cannot mask layout bugs.
+    coords = torch.linspace(-0.9, 0.8, 67 * 3, device="cuda").reshape(67, 3)
+    coords.requires_grad_()
+    orders = [1, 1]
+    out = TritonSphericalHarmonic.apply(orders, coords)
+    other = TritonSphericalHarmonic.apply(1, coords, None)
+    seed = torch.linspace(-1, 2, out.numel(), device="cuda").view_as(out)
+    saved = seed.clone()
+    expected, dx = _oracle(coords, orders, seed)
+    _check(out, expected)
+    _check(torch.autograd.grad(out, coords, seed)[0], dx)
+    assert torch.equal(seed, saved)
+    _, other_dx = _oracle(coords, [1], torch.ones_like(other))
+    _check(torch.autograd.grad(other.sum(), coords)[0], other_dx)

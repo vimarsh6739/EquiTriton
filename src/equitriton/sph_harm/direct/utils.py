@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from importlib import import_module
-from typing import Callable
 
-import torch
 import numpy as np
+import torch
 
-from equitriton.utils import num_irreps_projections, calculate_lastdim_num_blocks
+from equitriton.utils import calculate_lastdim_num_blocks, num_irreps_projections
 
 __all__ = ["torch_spherical_harmonic", "triton_spherical_harmonic"]
 
@@ -210,38 +210,12 @@ def triton_spherical_harmonic(
         If the shape of the last dimension of the ``coords`` tensor
         is not equal to three.
     """
-    if coords.size(-1) != 3:
-        raise RuntimeError("Expects last dimension of coordinate tensor to be 3!")
-    if isinstance(l_values, int):
-        l_values = [
-            l_values,
-        ]
-    # ensure we are in ascending order
-    l_values = list(sorted(l_values))
-    dims = [num_irreps_projections(l) for l in l_values]
-    offsets = np.zeros_like(dims)
-    # prepend zero, since we start with zero offset
-    offsets[1:] = np.cumsum(dims[:-1])
-
-    # convert into a list, since np.int64 is not desired
-    offsets = offsets.tolist()
-    # preallocate a tensor that holds all of the spherical harmonic terms
-    output_tensor = torch.empty(
-        (*coords.shape[:-1], sum(dims)),
-        device=coords.device,
-        dtype=coords.dtype,
-        requires_grad=True,
-    )
-    for l, offset in zip(l_values, offsets):
-        sph_harm_func = _get_autograd_func(l)
-        sph_harm_func.apply(coords, output_tensor, mask, BLOCK_SIZE, offset)
-    return output_tensor
+    # Return the autograd result. The old per-order loop discarded each
+    # Function.apply return and handed callers a detached output buffer.
+    return TritonSphericalHarmonic.apply(l_values, coords, mask)
 
 
 class TritonSphericalHarmonic(torch.autograd.Function):
-    __l_values__: list
-    __offsets__: list
-
     @staticmethod
     def forward(
         ctx,
@@ -251,12 +225,13 @@ class TritonSphericalHarmonic(torch.autograd.Function):
     ):
         if coords.size(-1) != 3:
             raise RuntimeError("Expects last dimension of coordinate tensor to be 3!")
+        coords = coords.contiguous()
         if isinstance(l_values, int):
             l_values = [
                 l_values,
             ]
         # ensure we are in ascending order
-        l_values = list(sorted(l_values))
+        l_values = sorted(l_values)
         dims = [num_irreps_projections(l) for l in l_values]
         offsets = np.zeros_like(dims)
         # prepend zero, since we start with zero offset
@@ -287,26 +262,21 @@ class TritonSphericalHarmonic(torch.autograd.Function):
                 output_stride,
             )
         ctx.save_for_backward(coords)
-        # stash values as class attributes, as they are the same
-        # and ctx can only hold tensors
-        TritonSphericalHarmonic.__l_values__ = l_values
-        TritonSphericalHarmonic.__offsets__ = offsets
+        # Two live graphs can have different orders and column offsets.
+        ctx.orders = tuple(zip(l_values, offsets))
         return output_tensor
 
     @staticmethod
     def backward(ctx, sph_harm_grads: torch.Tensor):
         (coords,) = ctx.saved_tensors
-        # grab from private class variables
-        l_values = TritonSphericalHarmonic.__l_values__
-        offsets = TritonSphericalHarmonic.__offsets__
+        sph_harm_grads = sph_harm_grads.contiguous()
         coord_grad_output = torch.zeros_like(coords)
-        # combine start and end together to slice the gradient tensor
         coord_numel = coords.numel()
         grads_numel = sph_harm_grads.numel()
         # this corresponds to the number of projections
         output_stride = sph_harm_grads.stride(-2)
         num_blocks = calculate_lastdim_num_blocks(coords, BLOCK_SIZE)
-        for l, offset in zip(l_values, offsets):
+        for l, offset in ctx.orders:
             sph_harm_bwd = _get_bwd_kernel(l)
             sph_harm_bwd[num_blocks,](
                 coords,
@@ -318,6 +288,4 @@ class TritonSphericalHarmonic(torch.autograd.Function):
                 offset,
                 output_stride,
             )
-        # first element ise None becausey are l_values which
-        # can't have gradients
-        return None, coord_grad_output
+        return None, coord_grad_output, None
