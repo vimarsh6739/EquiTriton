@@ -233,32 +233,4 @@ class FourthOrderSphericalHarmonics(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output):
-        # derivative of projections of each spherical harmonic order
-        # zeroth order is constant and doesn't contribute derivatives
-        gradient_collection = slice_and_dice_tensor(grad_output)
-        saved_tensors = ctx.saved_tensors
-        if len(saved_tensors) == 3:
-            x, y, z = saved_tensors
-            mask = None
-        else:
-            x, y, z, mask = saved_tensors
-        x_grad = torch.zeros_like(x)
-        y_grad = torch.zeros_like(y)
-        z_grad = torch.zeros_like(z)
-        block_size = 256
-        vector_length = x.numel()
-        # ceiling divide makes sure it works for block sizes larger than
-        # the total number of samples
-        num_blocks = triton.next_power_of_2(triton.cdiv(vector_length, block_size))
-        tk._triton_fourth_order_bwd[num_blocks,](
-            x,
-            y,
-            z,
-            x_grad,
-            y_grad,
-            z_grad,
-            *gradient_collection[1:],
-            BLOCK_SIZE=block_size,
-            vector_length=vector_length,
-        )
-        return x_grad.squeeze(), y_grad.squeeze(), z_grad.squeeze(), mask
+        return tk._triton_fourth_order_bwd.backward(ctx, grad_output)

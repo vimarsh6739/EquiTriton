@@ -7,7 +7,7 @@ from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from equitriton.sph_harm import SphericalHarmonics, bindings
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-ORDERS = [1, 2, 3]
+ORDERS = [1, 2, 3, 4]
 
 
 def _check(actual, expected):
@@ -82,3 +82,25 @@ def test_second_order_seeds(order):
             0
         ]
         _check(actual, dx)
+
+
+def test_fourth_order_raw_overwrite():
+    from equitriton.sph_harm.triton_kernels import _triton_fourth_order_bwd
+
+    coords = torch.linspace(-0.8, 1.0, 43 * 3, device="cuda").view(43, 3)
+    x = coords.detach().cpu().double().requires_grad_()
+    expected = _spherical_harmonics(4, *x.unbind(-1))
+    seed = torch.linspace(-1.0, 0.7, expected.numel(), device="cuda").view_as(expected)
+    (dx,) = torch.autograd.grad(expected, x, seed.cpu().double())
+    xyz = [a.contiguous() for a in coords.unbind(-1)]
+    grad = [torch.full_like(a, float("nan")) for a in xyz]
+    seeds = {
+        f"g_{l}_{m}_ptr": seed[:, l * l + m].contiguous()
+        for l in range(1, 5)
+        for m in range(2 * l + 1)
+    }
+    _triton_fourth_order_bwd[(1,)](
+        *xyz, *grad, **seeds, BLOCK_SIZE=256, vector_length=43
+    )
+    _check(torch.stack(grad, -1), dx)
+    assert torch.equal(torch.stack(list(seeds.values()), -1), seed[:, 1:])
