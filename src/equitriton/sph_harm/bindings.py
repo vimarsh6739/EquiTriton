@@ -60,11 +60,7 @@ def slice_and_dice_tensor(joint_tensor: torch.Tensor) -> list[torch.Tensor]:
 
 
 class FirstOrderSphericalHarmonics(torch.autograd.Function):
-    """
-    First order spherical harmonics. This doesn't actually
-    even use Triton, but is implement for consistency in the
-    interface.
-    """
+    """First-order projections, plus the constant component."""
 
     @staticmethod
     def forward(
@@ -106,23 +102,7 @@ class FirstOrderSphericalHarmonics(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output):
-        # derivative of projections of each spherical harmonic order
-        # zeroth order is constant and doesn't contribute derivatives
-        d_sph_0, d_sph_1_x, d_sph_1_y, d_sph_1_z = slice_and_dice_tensor(grad_output)
-        saved_tensors = ctx.saved_tensors
-        if len(saved_tensors) == 3:
-            x, y, z = saved_tensors
-            mask = None
-        else:
-            x, y, z, mask = saved_tensors
-        # factor of sqrt3 for all values
-        sqrt3 = 3**0.5
-        # we expect three tensors back for xyz
-        x_grad = d_sph_1_x * sqrt3
-        y_grad = d_sph_1_y * sqrt3
-        z_grad = d_sph_1_z * sqrt3
-        # intended gradients should be shape [num_nodes] per coordinate
-        return x_grad.squeeze(), y_grad.squeeze(), z_grad.squeeze(), mask
+        return tk._triton_first_order_bwd.backward(ctx, grad_output)
 
 
 class SecondOrderSphericalHarmonics(torch.autograd.Function):

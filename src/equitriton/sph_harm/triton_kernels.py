@@ -3,8 +3,11 @@
 import triton
 from triton import language as tl
 
+from equitriton.sph_harm._reverse import ProjectionVJP
+
 __all__ = [
     "_triton_first_order_fwd",
+    "_triton_first_order_bwd",
     "_triton_second_order_fwd",
     "_triton_second_order_bwd",
     "_triton_third_order_fwd",
@@ -69,6 +72,9 @@ def _triton_first_order_fwd(
     tl.store(sph_1_0_start, sph_1_0, mask=offset < vector_length)
     tl.store(sph_1_1_start, sph_1_1, mask=offset < vector_length)
     tl.store(sph_1_2_start, sph_1_2, mask=offset < vector_length)
+
+
+_triton_first_order_bwd = ProjectionVJP(_triton_first_order_fwd)
 
 
 @triton.jit
