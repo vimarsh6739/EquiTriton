@@ -7,7 +7,7 @@ from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from equitriton.sph_harm import SphericalHarmonics, bindings
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-ORDERS = [1]
+ORDERS = [1, 2]
 
 
 def _check(actual, expected):
@@ -64,3 +64,21 @@ def test_padded_module(order):
         torch.autograd.grad(out.sum(), x)[0],
         torch.autograd.grad(expected.sum(), ref)[0],
     )
+
+
+@pytest.mark.parametrize("order", ORDERS[1:])
+def test_second_order_seeds(order):
+    # The old formula interchanged 2,2 and 2,3. Ones cannot distinguish them.
+    x = torch.tensor([[0.5, -0.25, 1.0], [-0.25, 0.75, 0.125]], device="cuda")
+    x.requires_grad_()
+    ref = x.detach().cpu().double().requires_grad_()
+    out = SphericalHarmonics(order, pad_tensors=False)(x)
+    expected = _spherical_harmonics(order, *ref.unbind(-1))
+    for column in (6, 7):
+        seed = torch.zeros_like(out)
+        seed[:, column] = 1
+        actual = torch.autograd.grad(out, x, seed, retain_graph=True)[0]
+        dx = torch.autograd.grad(expected, ref, seed.cpu().double(), retain_graph=True)[
+            0
+        ]
+        _check(actual, dx)
