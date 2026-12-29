@@ -7,7 +7,7 @@ from e3nn.o3._spherical_harmonics import _spherical_harmonics
 from equitriton.sph_harm import SphericalHarmonics, bindings
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-ORDERS = [1, 2]
+ORDERS = [1, 2, 3]
 
 
 def _check(actual, expected):
