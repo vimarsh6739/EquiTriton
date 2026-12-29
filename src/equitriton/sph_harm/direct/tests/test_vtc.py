@@ -11,7 +11,7 @@ from equitriton.sph_harm.direct import (
 from equitriton.sph_harm.direct.utils import _get_autograd_func
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-DIRECT_ORDERS = [0, 1, 2, 3, 4, 5, 6, 7]
+DIRECT_ORDERS = [0, 1, 2, 3, 4, 5, 6, 7, 8]
 
 
 def _oracle(coords, orders, seed):
@@ -90,3 +90,17 @@ def test_packed_output(order):
     _check(buf[:, 2 : 2 + width], expected)
     _check(torch.autograd.grad(output, coords, seed)[0], dx)
     assert torch.equal(saved_seed, seed)
+
+
+def test_eighth_order_y_axis():
+    # The symbolic source uses y**8 for VAR11. Duplicating VAR12 (y**7)
+    # breaks parity even though the old PyTorch mirror makes the same typo.
+    coords = torch.tensor([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], device="cuda")
+    coords.requires_grad_()
+    out = triton_spherical_harmonic(8, coords)
+    assert torch.equal(out[0], out[1])
+    seed = torch.zeros_like(out)
+    seed[:, 8] = 1
+    expected, dx = _oracle(coords, [8], seed)
+    _check(out, expected)
+    _check(torch.autograd.grad(out, coords, seed)[0], dx)
