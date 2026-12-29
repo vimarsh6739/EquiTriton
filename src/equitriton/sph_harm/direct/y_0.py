@@ -1,7 +1,8 @@
-import triton
 import torch
+import triton
 from triton import language as tl
 
+from equitriton.sph_harm.direct._reverse import DirectVJP
 from equitriton.utils import calculate_lastdim_num_blocks
 
 __all__ = ["ZerothOrderSphericalHarmonic"]
@@ -17,11 +18,13 @@ class ZerothOrderSphericalHarmonic(torch.autograd.Function):
         block_size: int = 64,
         col_offset: int = 0,
     ):
+        coords = coords.contiguous()
         if not isinstance(output_tensor, torch.Tensor):
             output_tensor = torch.ones(
                 (*coords.shape[:-1], 1), dtype=coords.dtype, device=coords.device
             )
         ctx.save_for_backward(coords)
+        ctx.block_size, ctx.col_offset = block_size, col_offset
         coord_numel = coords.numel()
         output_numel = output_tensor.numel()
         num_blocks = calculate_lastdim_num_blocks(coords, block_size)
@@ -37,23 +40,8 @@ class ZerothOrderSphericalHarmonic(torch.autograd.Function):
         return output_tensor
 
     @staticmethod
-    def backward(
-        ctx, sph_grad_tensor: torch.Tensor, block_size: int = 64, col_offset: int = 0
-    ) -> torch.Tensor:
-        (coords,) = ctx.saved_tensors
-        coord_grad_output = torch.zeros_like(coords)
-        num_blocks = calculate_lastdim_num_blocks(coords, block_size)
-        # call backward kernel
-        zeroth_order_bwd[num_blocks,](
-            coord_grad_output,
-            sph_grad_tensor,
-            block_size,
-            coords.numel(),
-            sph_grad_tensor.numel(),
-            col_offset,
-            sph_grad_tensor.stride(-2),
-        )
-        return coord_grad_output
+    def backward(ctx, sph_grad_tensor: torch.Tensor):
+        return zeroth_order_bwd.backward(ctx, sph_grad_tensor)
 
 
 def _torch_fwd(coords: torch.Tensor) -> torch.Tensor:
@@ -102,17 +90,4 @@ def zeroth_order_fwd(
     tl.store(output_ptr + output_row_offset, 1.0, mask=output_row_offset < output_numel)
 
 
-@triton.jit
-def zeroth_order_bwd(
-    coord_ptr: tl.tensor,
-    coord_grad_ptr: tl.tensor,
-    sph_grad_ptr: tl.tensor,
-    block_size: tl.constexpr,
-    coord_numel: tl.constexpr,
-    output_numel: tl.constexpr,
-    col_offset: tl.constexpr,
-    output_stride: tl.constexpr,
-):
-    # work out the row offsets
-    block_id = tl.program_id(0)  # noqa: F841
-    # do nothing in this function because no gradient contributions!
+zeroth_order_bwd = DirectVJP(zeroth_order_fwd)
