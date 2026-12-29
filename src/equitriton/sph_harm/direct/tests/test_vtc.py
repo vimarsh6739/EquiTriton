@@ -11,7 +11,7 @@ from equitriton.sph_harm.direct import (
 from equitriton.sph_harm.direct.utils import _get_autograd_func
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-DIRECT_ORDERS = [0, 1]
+DIRECT_ORDERS = [0, 1, 2]
 
 
 def _oracle(coords, orders, seed):
@@ -72,3 +72,21 @@ def test_multiple_orders_accumulate():
     assert torch.equal(seed, saved)
     _, other_dx = _oracle(coords, [1], torch.ones_like(other))
     _check(torch.autograd.grad(other.sum(), coords)[0], other_dx)
+
+
+@pytest.mark.parametrize("order", [n for n in DIRECT_ORDERS if n != 1])
+def test_packed_output(order):
+    # The first-order standalone binding has no output_tensor argument.
+    rng = torch.Generator().manual_seed(15)
+    coords = torch.rand(65, 3, 2, generator=rng).cuda()[..., 0].requires_grad_()
+    width = 2 * order + 1
+    buf = torch.full((65, width + 5), 7.0, device="cuda")
+    seed = torch.randn(buf.shape, generator=rng).cuda()
+    saved_seed = seed.clone()
+    output = _get_autograd_func(order).apply(coords, buf, None, 32, 2)
+    assert output.data_ptr() == buf.data_ptr()
+    assert (buf[:, :2] == 7.0).all() and (buf[:, 2 + width :] == 7.0).all()
+    expected, dx = _oracle(coords, [order], seed[:, 2 : 2 + width])
+    _check(buf[:, 2 : 2 + width], expected)
+    _check(torch.autograd.grad(output, coords, seed)[0], dx)
+    assert torch.equal(saved_seed, seed)

@@ -1,7 +1,8 @@
-import triton
 import torch
+import triton
 from triton import language as tl
 
+from equitriton.sph_harm.direct._reverse import DirectVJP
 from equitriton.utils import calculate_lastdim_num_blocks
 
 __all__ = ["SecondOrderSphericalHarmonic"]
@@ -19,6 +20,7 @@ class SecondOrderSphericalHarmonic(torch.autograd.Function):
     ):
         num_projections = 5  # 2l + 1
         # allocate a tensor if one isn't given
+        coords = coords.contiguous()
         if not isinstance(output_tensor, torch.Tensor):
             output_tensor = torch.empty(
                 (*coords.shape[:-1], num_projections),
@@ -39,30 +41,12 @@ class SecondOrderSphericalHarmonic(torch.autograd.Function):
             output_tensor.stride(-2),
         )
         ctx.save_for_backward(coords)
+        ctx.block_size, ctx.col_offset = block_size, col_offset
         return output_tensor
 
     @staticmethod
-    def backward(
-        ctx,
-        sph_grad_tensor: torch.Tensor,
-        block_size: int = 64,
-        col_offset: int = 0,
-    ) -> torch.Tensor:
-        (coords,) = ctx.saved_tensors
-        coord_grad_output = torch.zeros_like(coords)
-        num_blocks = calculate_lastdim_num_blocks(coords, block_size)
-        # call backward kernel
-        second_order_bwd[num_blocks,](
-            coords,
-            coord_grad_output,
-            sph_grad_tensor,
-            block_size,
-            coords.numel(),
-            sph_grad_tensor.numel(),
-            col_offset,
-            sph_grad_tensor.stride(-2),
-        )
-        return coord_grad_output
+    def backward(ctx, sph_grad_tensor: torch.Tensor):
+        return second_order_bwd.backward(ctx, sph_grad_tensor)
 
 
 def _torch_fwd(coords: torch.Tensor) -> torch.Tensor:
@@ -162,87 +146,4 @@ def second_order_fwd(
     )
 
 
-@triton.jit
-def second_order_bwd(
-    coord_ptr: tl.tensor,
-    coord_grad_ptr: tl.tensor,
-    sph_grad_ptr: tl.tensor,
-    block_size: tl.constexpr,
-    coord_numel: tl.constexpr,
-    output_numel: tl.constexpr,
-    col_offset: tl.constexpr,
-    output_stride: tl.constexpr,
-):
-    # work out the row offsets
-    block_id = tl.program_id(0)
-    # these are hardcoded because they are predetermined;
-    coord_stride = 3
-    coord_striding = tl.arange(0, block_size) * coord_stride
-    # as the name suggests, this is effectively every node/atom
-    coord_row_offset = coord_striding + (block_size * coord_stride * block_id)
-    x = tl.load(coord_ptr + coord_row_offset, mask=coord_row_offset < coord_numel)
-    y = tl.load(
-        coord_ptr + coord_row_offset + 1, mask=coord_row_offset + 1 < coord_numel
-    )
-    z = tl.load(
-        coord_ptr + coord_row_offset + 2, mask=coord_row_offset + 2 < coord_numel
-    )
-    output_striding = tl.arange(0, block_size) * output_stride
-    output_row_offset = (
-        output_striding + (block_size * output_stride * block_id) + col_offset
-    )
-    CONST_00 = 3.87298334620742
-    CONST_01 = 2.23606797749979
-    CONST_02 = 4.47213595499958
-    # load in gradients w.r.t. spherical harmonic projections
-    g_Y20 = tl.load(
-        sph_grad_ptr + output_row_offset, mask=output_row_offset < output_numel
-    )
-    g_Y21 = tl.load(
-        sph_grad_ptr + output_row_offset + 1, mask=output_row_offset + 1 < output_numel
-    )
-    g_Y22 = tl.load(
-        sph_grad_ptr + output_row_offset + 2, mask=output_row_offset + 2 < output_numel
-    )
-    g_Y23 = tl.load(
-        sph_grad_ptr + output_row_offset + 3, mask=output_row_offset + 3 < output_numel
-    )
-    g_Y24 = tl.load(
-        sph_grad_ptr + output_row_offset + 4, mask=output_row_offset + 4 < output_numel
-    )
-    g_x = tl.load(
-        coord_grad_ptr + coord_row_offset, mask=coord_row_offset < coord_numel
-    )
-    g_y = tl.load(
-        coord_grad_ptr + coord_row_offset + 1, mask=coord_row_offset + 1 < coord_numel
-    )
-    g_z = tl.load(
-        coord_grad_ptr + coord_row_offset + 2, mask=coord_row_offset + 2 < coord_numel
-    )
-    g_x += (
-        CONST_00 * g_Y20 * z
-        + CONST_00 * g_Y21 * y
-        - CONST_01 * g_Y22 * x
-        - CONST_00 * g_Y24 * x
-    )
-    g_y += CONST_00 * g_Y21 * x + CONST_02 * g_Y22 * y + CONST_00 * g_Y23 * z
-    g_z += (
-        CONST_00 * g_Y20 * x
-        - CONST_01 * g_Y22 * z
-        + CONST_00 * g_Y23 * y
-        + CONST_00 * g_Y24 * z
-    )
-    # write out gradients
-    tl.store(
-        coord_grad_ptr + coord_row_offset, g_x, mask=coord_row_offset < coord_numel
-    )
-    tl.store(
-        coord_grad_ptr + coord_row_offset + 1,
-        g_y,
-        mask=coord_row_offset + 1 < coord_numel,
-    )
-    tl.store(
-        coord_grad_ptr + coord_row_offset + 2,
-        g_z,
-        mask=coord_row_offset + 2 < coord_numel,
-    )
+second_order_bwd = DirectVJP(second_order_fwd)
