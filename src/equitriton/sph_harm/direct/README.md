@@ -1,15 +1,23 @@
 # Direct spherical harmonics
 
-This module implements spherical harmonics of up to $l=10$ _directly_ in terms
-of $x,y,z$. Each submodule implements a particular order, comprising four objects:
-a PyTorch `autograd.Function` wrapper, forward and backward Triton kernels,
-and a PyTorch implementation of the forward kernel. The PyTorch implementation
-is not necessarily intended for performance, rather for double checking that
-the Triton versions are behaving as intended.
+Each `y_N.py` implements the order-N solid harmonics as polynomials in
+x, y and z. This branch builds the backward from the corresponding Triton
+primal with VTC. The PyTorch polynomial remains available for comparison.
+Use a CUDA build of PyTorch, Triton 3.9 and VTC with its matching Enzyme
+compiler wheel.
 
-Currently, the kernels are heavily computer assisted, and may not be optimal
-particularly on the register front: there are a lot of redudant constants,
-and we are relying heavily on the LLVM compiler to realize this and group
-them at run time. Similarly, the variable names are also not very human-friendly;
-this is unlikely to change; they might have a high maintenance burden,
-but we're unlikely to touch them very much.
+```python
+import torch
+from equitriton.sph_harm.direct import TritonSphericalHarmonic
+
+coords = torch.rand(131, 3, device="cuda", requires_grad=True)
+out = TritonSphericalHarmonic.apply([0, 1, 2, 6, 10], coords)
+out.backward(torch.randn_like(out))
+```
+
+The output packs orders in ascending order. Each order launches one forward
+kernel and one generated VJP. Backward reads the original coordinates and
+a common output seed. Only the first launch promises an initially zero
+coordinate gradient. Later launches accumulate into it. No forward outputs
+or additional tape are saved. For order eight, the forward and its PyTorch
+mirror use y⁸ in projection 8, matching the symbolic notebook and e3nn.

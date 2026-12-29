@@ -276,7 +276,7 @@ class TritonSphericalHarmonic(torch.autograd.Function):
         # this corresponds to the number of projections
         output_stride = sph_harm_grads.stride(-2)
         num_blocks = calculate_lastdim_num_blocks(coords, BLOCK_SIZE)
-        for l, offset in ctx.orders:
+        for i, (l, offset) in enumerate(ctx.orders):
             sph_harm_bwd = _get_bwd_kernel(l)
             sph_harm_bwd[num_blocks,](
                 coords,
@@ -287,5 +287,6 @@ class TritonSphericalHarmonic(torch.autograd.Function):
                 grads_numel,
                 offset,
                 output_stride,
+                zeroed=(i == 0),
             )
         return None, coord_grad_output, None

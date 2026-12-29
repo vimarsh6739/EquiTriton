@@ -11,7 +11,7 @@ from equitriton.sph_harm.direct import (
 from equitriton.sph_harm.direct.utils import _get_autograd_func
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-DIRECT_ORDERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+DIRECT_ORDERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 
 def _oracle(coords, orders, seed):
@@ -104,3 +104,18 @@ def test_eighth_order_y_axis():
     expected, dx = _oracle(coords, [8], seed)
     _check(out, expected)
     _check(torch.autograd.grad(out, coords, seed)[0], dx)
+
+
+def test_mixed_high_orders():
+    rng = torch.Generator().manual_seed(121)
+    coords = torch.rand(127, 3, generator=rng).cuda().requires_grad_()
+    orders = [10, 1, 0, 8, 2, 10]
+    out = triton_spherical_harmonic(orders, coords)
+    seed = torch.randn(out.shape, generator=rng).cuda()
+    saved_seed = seed.clone()
+    expected, dx = _oracle(coords, orders, seed)
+    _check(out, expected)
+    _check(torch.autograd.grad(out, coords, seed, retain_graph=True)[0], dx)
+    assert torch.equal(seed, saved_seed)
+    (zero,) = torch.autograd.grad(out, coords, torch.zeros_like(seed))
+    assert torch.count_nonzero(zero) == 0
