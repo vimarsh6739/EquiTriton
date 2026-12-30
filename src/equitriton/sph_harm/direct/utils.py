@@ -271,22 +271,12 @@ class TritonSphericalHarmonic(torch.autograd.Function):
         (coords,) = ctx.saved_tensors
         sph_harm_grads = sph_harm_grads.contiguous()
         coord_grad_output = torch.zeros_like(coords)
-        coord_numel = coords.numel()
-        grads_numel = sph_harm_grads.numel()
-        # this corresponds to the number of projections
-        output_stride = sph_harm_grads.stride(-2)
-        num_blocks = calculate_lastdim_num_blocks(coords, BLOCK_SIZE)
         for i, (l, offset) in enumerate(ctx.orders):
-            sph_harm_bwd = _get_bwd_kernel(l)
-            sph_harm_bwd[num_blocks,](
+            _get_bwd_kernel(l).run_tuned(
                 coords,
                 coord_grad_output,
                 sph_harm_grads,
-                BLOCK_SIZE,
-                coord_numel,
-                grads_numel,
-                offset,
-                output_stride,
+                col_offset=offset,
                 zeroed=(i == 0),
             )
         return None, coord_grad_output, None

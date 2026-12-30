@@ -5,6 +5,7 @@ from functools import partial
 import torch
 import vtc
 
+from equitriton.sph_harm._tuning import reverse
 from equitriton.utils import calculate_lastdim_num_blocks
 
 
@@ -13,10 +14,7 @@ class DirectVJP:
 
     def __init__(self, primal, *, overwrite=False):
         self.overwrite = overwrite
-        self.fresh = vtc.autodiff(
-            primal, fast_math=True, zeroed_grad_args=("coord_ptr",)
-        )
-        self.accumulate = vtc.autodiff(primal, fast_math=True)
+        self.primal = primal
 
     def __getitem__(self, grid):
         return partial(self._launch, grid)
@@ -29,6 +27,7 @@ class DirectVJP:
         sph_grad_ptr,
         *args,
         zeroed=False,
+        tuned=False,
         **kwargs,
     ):
         # Only the first order in a list has a freshly zeroed destination.
@@ -37,29 +36,40 @@ class DirectVJP:
         if self.overwrite and not zeroed:
             coord_grad_ptr.zero_()
             zeroed = True
-        reverse = self.fresh if zeroed else self.accumulate
-        return reverse[grid](
+        zeroed_args = ("coord_ptr",) if zeroed else ()
+        vjp = reverse(self.primal, zeroed_args, "block_size" if tuned else None)
+        return vjp[grid](
             vtc.Duplicated(coord_ptr, coord_grad_ptr),
             vtc.DuplicatedNoNeed.from_seed(sph_grad_ptr),
             *args,
             **kwargs,
         )
 
+    def run_tuned(self, coords, grad, seed, *, zeroed, col_offset=None):
+        """Tune autograd launches. Raw callers still control their exact grid."""
+
+        def grid(meta):
+            return (calculate_lastdim_num_blocks(coords, meta["block_size"]),)
+
+        layout = {}
+        if col_offset is not None:
+            layout.update(col_offset=col_offset, output_stride=seed.stride(-2))
+        return self._launch(
+            grid,
+            coords,
+            grad,
+            seed,
+            zeroed=zeroed,
+            tuned=True,
+            coord_numel=coords.numel(),
+            output_numel=seed.numel(),
+            **layout,
+        )
+
     def backward(self, ctx, grad_output):
         (coords,) = ctx.saved_tensors
         seed = grad_output.contiguous()
         grad = torch.zeros_like(coords)
-        blocks = calculate_lastdim_num_blocks(coords, ctx.block_size)
-        self[blocks,](
-            coords,
-            grad,
-            seed,
-            ctx.block_size,
-            coords.numel(),
-            seed.numel(),
-            ctx.col_offset,
-            seed.stride(-2),
-            zeroed=True,
-        )
+        self.run_tuned(coords, grad, seed, zeroed=True, col_offset=ctx.col_offset)
         # Optional output storage, mask, block size and offset are passive.
         return (grad,) + (None,) * (len(ctx.needs_input_grad) - 1)

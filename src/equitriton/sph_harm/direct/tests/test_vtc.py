@@ -158,3 +158,29 @@ def test_packed_grid(shape, block, programs):
 
     coords = torch.empty(shape)
     assert calculate_lastdim_num_blocks(coords, block) == programs
+
+
+def test_tuned_tiles_preserve_prefilled_gradients_and_seed():
+    from equitriton.sph_harm._tuning import ROW_TILES, reverse
+    from equitriton.sph_harm.direct.y_2 import second_order_bwd, second_order_fwd
+
+    coords = torch.linspace(-0.8, 1, 1027 * 3, device="cuda").reshape(1027, 3)
+    for offset in (0, 2):
+        seed = torch.randn(1027, 7, device="cuda")
+        old = seed.clone()
+        _, expected = _oracle(coords, [2], seed[:, offset : offset + 5])
+        grad = torch.full_like(coords, 0.25)
+        for i in (1, 2):
+            second_order_bwd.run_tuned(
+                coords, grad, seed, zeroed=False, col_offset=offset
+            )
+            _check(grad, 0.25 + i * expected)
+            assert torch.equal(seed, old)
+    tuned = reverse(second_order_fwd, (), "block_size")
+    assert len(tuned.configs_timings) == len(ROW_TILES)
+    # Raw dispatch continues to honor the caller's fixed arguments.
+    grad.zero_()
+    second_order_bwd[(33,)](
+        coords, grad, seed, 32, coords.numel(), seed.numel(), 2, 7, zeroed=True
+    )
+    _check(grad, expected)

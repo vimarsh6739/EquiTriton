@@ -36,16 +36,7 @@ class FusedSecondOrderSphericalHarmonic(torch.autograd.Function):
         (coords,) = ctx.saved_tensors
         grad = torch.zeros_like(coords)
         seed = sph_grad_tensor.contiguous()
-        blocks = calculate_lastdim_num_blocks(coords, ctx.block_size)
-        joint_second_order_bwd[blocks,](
-            coords,
-            grad,
-            seed,
-            ctx.block_size,
-            coords.numel(),
-            seed.numel(),
-            zeroed=True,
-        )
+        joint_second_order_bwd.run_tuned(coords, grad, seed, zeroed=True)
         return grad, None, None
 
 
