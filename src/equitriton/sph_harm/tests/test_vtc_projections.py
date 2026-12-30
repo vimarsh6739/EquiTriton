@@ -104,3 +104,25 @@ def test_fourth_order_raw_overwrite():
     )
     _check(torch.stack(grad, -1), dx)
     assert torch.equal(torch.stack(list(seeds.values()), -1), seed[:, 1:])
+
+
+def test_tuned_partial_axes():
+    from equitriton.sph_harm._tuning import ROW_TILES, reverse
+    from equitriton.sph_harm.triton_kernels import _triton_second_order_fwd
+
+    x, y, z = torch.randn(3, 1031, device="cuda")
+    x.requires_grad_()
+    z.requires_grad_()
+    func = bindings.SecondOrderSphericalHarmonics
+    out = func.apply(x, y, z, None)
+    seed = torch.randn_like(out)
+    old = seed.clone()
+    expected = _spherical_harmonics(2, x.double(), y.double(), z.double())
+    dx, dz = torch.autograd.grad(out, (x, z), seed)
+    dx_ref, dz_ref = torch.autograd.grad(expected, (x, z), seed.double())
+    _check(dx, dx_ref.double().cpu())
+    _check(dz, dz_ref.double().cpu())
+    assert torch.equal(seed, old)
+    primal = _triton_second_order_fwd
+    tuned = reverse(primal, (primal.arg_names[0], primal.arg_names[2]), "BLOCK_SIZE")
+    assert len(tuned.configs_timings) == len(ROW_TILES)

@@ -1,10 +1,12 @@
 """VTC bindings for spherical harmonics with separate x, y, z pointers."""
 
-from functools import lru_cache, partial
+from functools import partial
 
 import torch
 import triton
 import vtc
+
+from equitriton.sph_harm._tuning import reverse
 
 
 class ProjectionVJP:
@@ -14,12 +16,6 @@ class ProjectionVJP:
         self.primal = primal
         # Three input pointers, one pointer per projection, two constexprs.
         self.projections = primal.arg_names[3:-2]
-
-    @lru_cache(maxsize=None)
-    def _reverse(self, active):
-        names = self.primal.arg_names[:3]
-        zeroed = tuple(name for name, needed in zip(names, active) if needed)
-        return vtc.autodiff(self.primal, fast_math=True, zeroed_grad_args=zeroed)
 
     def __getitem__(self, grid):
         return partial(self._launch, grid)
@@ -35,6 +31,7 @@ class ProjectionVJP:
         g_z_ptr,
         *args,
         zeroed=False,
+        tuned=False,
         **kwargs,
     ):
         values = (x_ptr, y_ptr, z_ptr)
@@ -53,7 +50,10 @@ class ProjectionVJP:
         seeds = list(args[:count])
         for name in self.projections[len(seeds) :]:
             seeds.append(kwargs.pop("g_" + name.split("_", 1)[1]))
-        return self._reverse(active)[grid](
+        names = self.primal.arg_names[:3]
+        zeroed_args = tuple(name for name, needed in zip(names, active) if needed)
+        vjp = reverse(self.primal, zeroed_args, "BLOCK_SIZE" if tuned else None)
+        return vjp[grid](
             *inputs,
             *(vtc.DuplicatedNoNeed.from_seed(seed) for seed in seeds),
             *args[count:],
@@ -74,16 +74,27 @@ class ProjectionVJP:
             torch.zeros_like(value) if needed else None
             for value, needed in zip((x, y, z), ctx.needs_input_grad[:3])
         )
-        block_size = 256
-        blocks = triton.next_power_of_2(triton.cdiv(x.numel(), block_size))
-        self[blocks,](
+        # The three linear projections keep their single fixed tile.
+        tuned = len(self.projections) > 3
+        if tuned:
+
+            def grid(meta):
+                return (triton.cdiv(x.numel(), meta["BLOCK_SIZE"]),)
+
+            options = {}
+        else:
+            grid = (triton.next_power_of_2(triton.cdiv(x.numel(), 256)),)
+            options = {"BLOCK_SIZE": 256}
+        self._launch(
+            grid,
             x,
             y,
             z,
             *grads,
             *seeds,
-            BLOCK_SIZE=block_size,
+            tuned=tuned,
             vector_length=x.numel(),
             zeroed=True,
+            **options,
         )
         return *grads, None
