@@ -57,6 +57,31 @@ def test_direct_vjp(order, dtype):
         _check(out, expected)
 
 
+@pytest.mark.parametrize("order", range(4, 11))
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_direct_narrow_powers(order, dtype):
+    # Unit coordinates keep high powers in range and exercise cancellation
+    # between large terms. Use the actual rounded inputs for the oracle.
+    gen = torch.Generator().manual_seed(827 + order)
+    xyz = torch.randn(259, 3, generator=gen)
+    xyz = torch.nn.functional.normalize(xyz, dim=-1)
+    coords = xyz.to(device="cuda", dtype=dtype).requires_grad_()
+    seed = torch.randn(259, 2 * order + 1, generator=gen).to(coords)
+    original = coords.detach().clone(), seed.clone()
+    y, dx = _oracle(coords, [order], seed)
+    out = _get_autograd_func(order).apply(coords)
+    (grad,) = torch.autograd.grad(out, coords, seed, retain_graph=True)
+    (zero,) = torch.autograd.grad(out, coords, torch.zeros_like(seed))
+    assert torch.count_nonzero(zero) == 0
+    assert torch.equal(coords, original[0]) and torch.equal(seed, original[1])
+    limit = 0.004 if dtype == torch.bfloat16 else 0.0005
+    for actual, expected in ((out, y), (grad, dx)):
+        assert actual.dtype == dtype
+        diff = actual.detach().cpu().double() - expected
+        assert diff.norm() <= limit * expected.norm()
+        assert diff.abs().max() <= 4 * limit * expected.abs().max()
+
+
 def test_multiple_orders_accumulate():
     # Keep another call alive so class-level state cannot mask layout bugs.
     coords = torch.linspace(-0.9, 0.8, 67 * 3, device="cuda").reshape(67, 3)

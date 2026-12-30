@@ -143,6 +143,10 @@ def fourth_order_fwd(
     z = tl.load(
         coord_ptr + coord_row_offset + 2, mask=coord_row_offset + 2 < coord_numel
     )
+    # Form powers in at least FP32. A rounded high power can dominate
+    # the final error after cancellation between projection terms.
+    if x.dtype == tl.float16 or x.dtype == tl.bfloat16:
+        x, y, z = x.to(tl.float32), y.to(tl.float32), z.to(tl.float32)
     # -------------------- variable and constant definitions
     CONST000 = 1.12500000000000
     CONST001 = 2.25000000000000
