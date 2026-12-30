@@ -75,38 +75,12 @@ def pad_tensor_to_power(
 
 
 def calculate_lastdim_num_blocks(input_tensor: torch.Tensor, block_size: int) -> int:
+    """Return one program for every block of rows, including the tail.
+
+    Packed kernels flatten all dimensions except the last. Program i
+    handles rows i * block_size + tl.arange(0, block_size).
     """
-    Calculate the number of blocks for a tensor, assuming we
-    stride along the last dimension, and a given block size.
-
-    The corresponding pointer arithmetic looks like this:
-
-    ```python
-    block_id = tl.program_id(0)
-    striding = tl.arange(0, block_size) * stride
-    offset = (striding + (block_size * stride * block_id))
-    ```
-
-    This function is used to work out the amount of parallel
-    work that needs to be done, given as the total number of
-    elements divided by the last dimension stride, and a specified
-    block size that will then divvy up the work.
-
-    Parameters
-    ----------
-    input_tensor : torch.Tensor
-        Torch N-d tensor to operate over.
-
-    Returns
-    -------
-    int
-        Number of blocks of work, given a block size.
-    """
-    # get the stride of the last dimension
-    stride = input_tensor.stride(-2)
-    numel = input_tensor.numel()
-    total_blocks = math.ceil(numel / stride)
-    return total_blocks
+    return triton.cdiv(math.prod(input_tensor.shape[:-1]), block_size)
 
 
 def unravel_index(tensor: torch.Tensor, index: int) -> tuple[int, ...]:

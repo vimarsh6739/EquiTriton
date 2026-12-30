@@ -147,3 +147,14 @@ def test_fused_second_order(dtype):
     _check(buffer, dx)
     assert torch.equal(coords, saved) and torch.equal(seed, incoming)
     _check(out, expected)
+
+
+@pytest.mark.parametrize(
+    "shape, block, programs",
+    [((1, 3), 64, 1), ((8, 8, 3), 64, 1), ((3, 47, 3), 32, 5), ((4099, 3), 64, 65)],
+)
+def test_packed_grid(shape, block, programs):
+    from equitriton.utils import calculate_lastdim_num_blocks
+
+    coords = torch.empty(shape)
+    assert calculate_lastdim_num_blocks(coords, block) == programs
